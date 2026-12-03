@@ -1,5 +1,6 @@
 .mawaqit-menu { width: 360px; }
-.mawaqit-entry { min-width: 230px; padding: 8px 10px; border-radius: 12px; }
+.mawaqit-entry { min-width: 230px; padding: 7px 12px; border-radius: 999px; }
+.mawaqit-entry-icon { icon-size: 16px; padding-right: 6px; }
 .mawaqit-icon { icon-size: 18px; }
 .mawaqit-status { font-size: 0.9em; }
 .mawaqit-status StLabel { max-width: 340px; }
@@ -8,16 +9,12 @@
 .mawaqit-calculated-intro StLabel { max-width: 310px; }
 .mawaqit-source { font-size: 0.78em; opacity: 190; padding-top: 1px; padding-bottom: 4px; }
 .mawaqit-source StLabel { max-width: 340px; }
-.mawaqit-mosque { font-weight: bold; font-size: 1.1em; padding-bottom: 3px; spacing: 10px; }
-.mawaqit-mosque StLabel { max-width: 310px; }
-.mawaqit-subtitle { opacity: 180; font-size: 0.85em; padding-top: 0; padding-bottom: 6px; }
 .mawaqit-section-heading { font-size: 0.75em; font-weight: bold; padding-top: 4px; padding-bottom: 4px; }
 .mawaqit-prayer-row { margin: 0 14px; padding: 6px 8px; border-radius: 8px; spacing: 8px; }
 .mawaqit-prayer-time { font-weight: bold; min-width: 48px; text-align: right; }
 .mawaqit-iqama-time { font-size: 0.8em; font-weight: normal; opacity: 180; min-width: 36px; text-align: right; }
 .mawaqit-next { font-weight: bold; }
 .mawaqit-past { opacity: 140; }
-.mawaqit-refresh { margin-top: 5px; font-size: 0.9em; spacing: 10px; }
 .mawaqit-result { spacing: 10px; padding-top: 10px; padding-bottom: 10px; }
 .mawaqit-result-name { font-weight: bold; max-width: 280px; }
 .mawaqit-result-location { font-size: 0.85em; max-width: 280px; margin-top: 3px; }
@@ -28,7 +25,8 @@
 
 
 /* Only headings and active rows override GNOME's muted static-item text. */
-.mawaqit-menu .mawaqit-mosque:insensitive,
+.mawaqit-menu .mawaqit-header:insensitive,
+.mawaqit-menu .mawaqit-footer:insensitive,
 .mawaqit-menu .mawaqit-section-heading:insensitive,
 .mawaqit-menu .mawaqit-current:insensitive,
 .mawaqit-menu .mawaqit-night-active:insensitive { color: #ffffff; opacity: 255; }
@@ -43,3 +41,24 @@
 .mawaqit-location-button { padding: 8px; border-radius: 12px; }
 .mawaqit-location-button:hover, .mawaqit-location-button:focus { background-color: rgba(128, 128, 128, 0.25); }
 .mawaqit-location-button:insensitive { opacity: 100; }
+
+/* Head: the place and the day, with search tucked into a button. */
+.mawaqit-header { spacing: 12px; padding-top: 8px; padding-bottom: 10px; }
+.mawaqit-header-title { font-weight: bold; font-size: 1.1em; max-width: 250px; }
+.mawaqit-header-subtitle { font-size: 0.82em; font-weight: normal; margin-top: 2px; max-width: 250px; }
+
+/* Round, quiet icon buttons: search in the head, refresh and settings in the foot. */
+.mawaqit-icon-button { padding: 8px; border-radius: 999px; }
+.mawaqit-icon-button:hover, .mawaqit-icon-button:focus { background-color: rgba(128, 128, 128, 0.22); }
+.mawaqit-icon-button:active { background-color: rgba(128, 128, 128, 0.32); }
+.mawaqit-footer { spacing: 2px; padding-top: 4px; padding-bottom: 2px; }
+
+/* Settings dialog. */
+.mawaqit-settings { width: 400px; }
+.mawaqit-settings-title { font-size: 1.3em; font-weight: bold; padding-bottom: 14px; }
+.mawaqit-settings-list { spacing: 4px; }
+.mawaqit-settings-row { padding: 10px 12px; border-radius: 14px; }
+.mawaqit-settings-row:hover, .mawaqit-settings-row:focus { background-color: rgba(128, 128, 128, 0.14); }
+.mawaqit-settings-row-box { spacing: 18px; }
+.mawaqit-settings-label { font-weight: bold; }
+.mawaqit-settings-description { font-size: 0.85em; margin-top: 2px; max-width: 280px; }

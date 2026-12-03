@@ -8,10 +8,22 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import {parseCalendar, parseCalculatedCalendar, schedule, mosqueSlug} from './calendar.js';
 import {dueNotifications} from './notifications.js';
 import {iqamaLabel} from './iqama.js';
 import {remaining, prayerDetail, currentDetail, panelTitle, displayPrayers, nextSummary} from './presentation.js';
+
+// A vertical box. GNOME 48 replaced St.BoxLayout's `vertical` with
+// `orientation`, and GNOME 51 removed `vertical`; 45–47 only know `vertical`.
+function column(params) {
+    const box = new St.BoxLayout(params);
+    if ('orientation' in box)
+        box.orientation = Clutter.Orientation.VERTICAL;
+    else
+        box.vertical = true;
+    return box;
+}
 
 export default class MawaqitExtension extends Extension {
     enable() {
@@ -36,19 +48,43 @@ export default class MawaqitExtension extends Extension {
         box.add_child(this._panelLabel);
         this._button.add_child(box);
         this._button.menu.box.add_style_class_name('mawaqit-menu');
+
+        // Head: where the times are from, and a search button that opens the search below it.
+        this._header = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
+        this._header.add_style_class_name('mawaqit-header');
+        this._header.add_child(this._icon('mark-location-symbolic'));
+        const heading = column({x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+        this._titleLabel = new St.Label({style_class: 'mawaqit-header-title'});
+        this._titleLabel.clutter_text.line_wrap = true;
+        this._subtitleLabel = new St.Label({style_class: 'mawaqit-header-subtitle'});
+        this._subtitleLabel.clutter_text.line_wrap = true;
+        this._subtitleLabel.opacity = 170;
+        heading.add_child(this._titleLabel);
+        heading.add_child(this._subtitleLabel);
+        this._header.add_child(heading);
+        this._searchButton = this._iconButton('system-search-symbolic', 'Change mosque or location', () => {
+            this._searchOpen = !this._searchOpen;
+            this._syncSearch();
+            if (this._searchOpen) this._searchEntry.grab_key_focus();
+        });
+        this._header.add_child(this._searchButton);
+        this._button.menu.addMenuItem(this._header);
+
+        // Search, shown from the head's button (always, until a place is chosen).
         this._searchEntry = this._entry('Mosque, city, coordinates or URL', () => this._search(), this._button.menu, true);
-        this._searchEntry.set_primary_icon(new St.Icon({icon_name: 'system-search-symbolic'}));
+        this._searchEntry.set_primary_icon(new St.Icon({icon_name: 'system-search-symbolic', style_class: 'mawaqit-entry-icon'}));
+        this._searchItem = this._searchEntry.get_parent();
+        this._locationHint = this._text('');
+        this._locationHint.add_style_class_name('mawaqit-status');
+        this._locationHint.label.clutter_text.line_wrap = true;
+        this._locationHint.label.clutter_text.ellipsize = 0;
         this._results = new PopupMenu.PopupMenuSection();
         this._button.menu.addMenuItem(this._results);
         this._calculatedSuggestion = this._action('Use calculated prayer times for this search', () => {
             this._calculatedEntry.set_text(this._searchEntry.get_text());
             this._chooseCalculated();
         });
-        this._calculatedSuggestion.actor.visible = false;
-        this._searchEntry.clutter_text.connect('text-changed', () => {
-            const query = this._searchEntry.get_text().trim();
-            this._calculatedSuggestion.actor.visible = query.length >= 2 && !/^https?:\/\//i.test(query);
-        });
+        this._searchEntry.clutter_text.connect('text-changed', () => this._syncSearch());
         this._calculatedMenu = new PopupMenu.PopupSubMenuMenuItem('Use calculated prayer times');
         this._calculatedMenu.insert_child_at_index(this._icon('find-location-symbolic'), 1);
         this._calculatedMenu.add_style_class_name('mawaqit-calculated-menu');
@@ -66,91 +102,54 @@ export default class MawaqitExtension extends Extension {
         this._calculatedMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this._calculatedEntry = this._entry('City, country or latitude, longitude',
             () => this._chooseCalculated(), this._calculatedMenu.menu);
-        this._calculatedEntry.set_primary_icon(new St.Icon({icon_name: 'mark-location-symbolic'}));
+        this._calculatedEntry.set_primary_icon(new St.Icon({icon_name: 'mark-location-symbolic', style_class: 'mawaqit-entry-icon'}));
         this._calculatedSubmit = this._action('Use entered location',
             () => this._chooseCalculated(), this._calculatedMenu.menu);
+
+        this._status = this._text('');
+        this._status.label.clutter_text.line_wrap = true;
+        this._status.label.clutter_text.ellipsize = 0;
+        this._status.add_style_class_name('mawaqit-status');
+        this._status.label.connect('notify::text', () => {
+            this._status.actor.visible = Boolean(this._status.label.text);
+        });
         this._prayerSeparator = new PopupMenu.PopupSeparatorMenuItem();
         this._button.menu.addMenuItem(this._prayerSeparator);
-        this._title = this._text('');
-        this._subtitle = this._text('');
-        this._title.add_style_class_name('mawaqit-mosque');
-        this._title.insert_child_at_index(this._icon('mark-location-symbolic'), 1);
-        this._title.label.clutter_text.line_wrap = true;
-        this._subtitle.add_style_class_name('mawaqit-subtitle');
+
+        // The day's times.
         this._source = this._text('');
         this._source.add_style_class_name('mawaqit-source');
         this._source.label.clutter_text.line_wrap = true;
         this._source.label.clutter_text.ellipsize = 0;
         this._upcomingSummary = this._text('');
         this._upcomingSummary.add_style_class_name('mawaqit-upcoming-summary');
-        this._todayHeading = this._text('TODAY’S PRAYERS');
-        this._todayHeading.add_style_class_name('mawaqit-section-heading');
         this._rows = new PopupMenu.PopupMenuSection();
         this._button.menu.addMenuItem(this._rows);
-        this._nightHeading = this._text('NIGHT & SUNRISE');
+        this._nightHeading = this._text('NIGHT');
         this._nightHeading.add_style_class_name('mawaqit-section-heading');
         this._nightRows = new PopupMenu.PopupMenuSection();
         this._button.menu.addMenuItem(this._nightRows);
-        this._notificationSwitch = new PopupMenu.PopupSwitchMenuItem('Notifications', this._state.notificationsEnabled !== false);
-        this._notificationSwitch.connect('toggled', (_item, enabled) => {
-            this._state.notificationsEnabled = enabled;
-            this._lastNotificationCheck = Math.floor(Date.now() / 1000);
-            this._save();
-            this._render();
-            if (enabled) Main.notify('Prayer notifications enabled', 'Alerts at prayer start and the last third of the night.');
-        });
-        this._button.menu.addMenuItem(this._notificationSwitch);
-        this._notificationHint = this._text('');
-        this._notificationHint.add_style_class_name('mawaqit-status');
-        this._notificationHint.label.clutter_text.line_wrap = true;
-        this._notificationHint.label.clutter_text.ellipsize = 0;
-        this._button.menu.box.set_child_above_sibling(this._notificationHint.actor, this._notificationSwitch.actor);
+
+        // Foot: refresh and settings, in the bottom right.
+        this._footer = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
+        this._footer.add_style_class_name('mawaqit-footer');
+        this._footer.add_child(new St.Widget({x_expand: true}));
+        this._refreshButton = this._iconButton('view-refresh-symbolic', 'Refresh prayer times', () => this._refreshCurrent());
+        this._footer.add_child(this._refreshButton);
+        this._footer.add_child(this._iconButton('emblem-system-symbolic', 'Settings', () => this._openSettings()));
+        this._button.menu.addMenuItem(this._footer);
+
         try {
             this._notificationSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
             this._notificationSettingsId = this._notificationSettings.connect('changed::show-banners', () => this._render());
         } catch (_) { /* Schema missing: assume banners are shown. */ }
-        this._iconOnlySwitch = new PopupMenu.PopupSwitchMenuItem('Icon only in top bar', this._state.iconOnlyMenuBar === true);
-        this._iconOnlySwitch.connect('toggled', (_item, enabled) => {
-            this._state.iconOnlyMenuBar = enabled;
-            this._save();
-            this._render();
-        });
-        this._button.menu.addMenuItem(this._iconOnlySwitch);
-        this._timeLeftSwitch = new PopupMenu.PopupSwitchMenuItem('Show time left in current prayer', this._state.titleMode === 'timeLeft');
-        this._timeLeftSwitch.connect('toggled', (_item, enabled) => {
-            this._state.titleMode = enabled ? 'timeLeft' : 'nextPrayer';
-            this._save();
-            this._render();
-        });
-        this._button.menu.addMenuItem(this._timeLeftSwitch);
-        this._iqamaSwitch = new PopupMenu.PopupSwitchMenuItem('Show iqama times', this._state.showIqama !== false);
-        this._iqamaSwitch.connect('toggled', (_item, enabled) => {
-            this._state.showIqama = enabled;
-            this._save();
-            this._render();
-        });
-        this._button.menu.addMenuItem(this._iqamaSwitch);
-        this._refreshAction = this._action('Refresh prayer times', () => this._refreshCurrent());
-        this._refreshAction.insert_child_at_index(this._icon('view-refresh-symbolic'), 1);
-        this._refreshAction.add_style_class_name('mawaqit-refresh');
-        this._status = this._text('Search for a Mawaqit mosque, or use calculated times from the menu below.');
-        this._status.label.connect('notify::text', () => {
-            this._status.actor.visible = Boolean(this._status.label.text);
-        });
-        this._status.label.clutter_text.line_wrap = true;
-        this._status.label.clutter_text.ellipsize = 0;
-        this._status.add_style_class_name('mawaqit-status');
-        this._locationHint = this._text('');
-        this._locationHint.add_style_class_name('mawaqit-status');
-        this._locationHint.label.clutter_text.line_wrap = true;
-        this._locationHint.label.clutter_text.ellipsize = 0;
-        this._button.menu.box.set_child_below_sibling(this._locationHint.actor, this._results.actor);
         try {
             this._locationSettings = new Gio.Settings({schema_id: 'org.gnome.system.location'});
             this._locationSettingsId = this._locationSettings.connect('changed::enabled', () => this._updateLocationAvailability());
         } catch (_) { /* Schema missing: location stays available and errors explain failures. */ }
         this._updateLocationAvailability();
         this._button.menu.connect('open-state-changed', (_menu, open) => {
+            if (!open) this._searchOpen = false;
             if (open) this._render();
             if (open && !this._hasLocation()) this._searchEntry.grab_key_focus();
         });
@@ -221,6 +220,94 @@ export default class MawaqitExtension extends Extension {
         return entry;
     }
 
+    _iconButton(iconName, label, callback) {
+        const button = new St.Button({
+            child: this._icon(iconName), can_focus: true, accessible_name: label,
+            style_class: 'mawaqit-icon-button', y_align: Clutter.ActorAlign.CENTER,
+        });
+        button.connect('clicked', callback);
+        return button;
+    }
+
+    // The search, its results and the calculated-times option show while
+    // searching, or always when no mosque or place has been chosen yet.
+    _syncSearch() {
+        if (!this._button) return;
+        const chosen = this._hasLocation();
+        const shown = !chosen || this._searchOpen === true;
+        const query = this._searchEntry.get_text().trim();
+        this._searchItem.visible = shown;
+        this._results.actor.visible = shown;
+        this._calculatedMenu.actor.visible = shown;
+        if (!shown) this._calculatedMenu.setSubmenuShown(false);
+        this._calculatedSuggestion.actor.visible = shown && query.length >= 2 && !/^https?:\/\//i.test(query);
+        this._locationHint.actor.visible = shown && !this._locationAvailable();
+        this._prayerSeparator.actor.visible = shown && chosen;
+        this._searchButton.visible = chosen;
+        this._searchButton.child.icon_name = this._searchOpen ? 'window-close-symbolic' : 'system-search-symbolic';
+        this._searchButton.accessible_name = this._searchOpen ? 'Close search' : 'Change mosque or location';
+    }
+
+    _openSettings() {
+        this._button.menu.close();
+        this._settingsDialog?.destroy();
+        const dialog = new ModalDialog.ModalDialog({styleClass: 'mawaqit-settings'});
+        this._settingsDialog = dialog;
+        dialog.connect('destroy', () => {
+            if (this._settingsDialog === dialog) this._settingsDialog = null;
+        });
+        dialog.contentLayout.add_child(new St.Label({text: 'Settings', style_class: 'mawaqit-settings-title', x_align: Clutter.ActorAlign.CENTER}));
+        const list = column({style_class: 'mawaqit-settings-list'});
+        const dnd = this._notificationSettings?.get_boolean('show-banners') === false;
+        const row = (label, description, value, onChange) => {
+            const button = new St.Button({style_class: 'mawaqit-settings-row', can_focus: true, x_expand: true, accessible_name: label});
+            const box = new St.BoxLayout({style_class: 'mawaqit-settings-row-box', x_expand: true});
+            const text = column({x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+            text.add_child(new St.Label({text: label, style_class: 'mawaqit-settings-label', x_align: Clutter.ActorAlign.START}));
+            const detail = new St.Label({text: description, style_class: 'mawaqit-settings-description', x_align: Clutter.ActorAlign.START});
+            detail.clutter_text.line_wrap = true;
+            detail.opacity = 170;
+            text.add_child(detail);
+            box.add_child(text);
+            const toggle = new PopupMenu.Switch(value);
+            toggle.y_align = Clutter.ActorAlign.CENTER;
+            // The switch moves itself on GNOME 51; clicking the row moves it everywhere.
+            toggle.connect('notify::state', () => onChange(toggle.state));
+            box.add_child(toggle);
+            button.set_child(box);
+            button.connect('clicked', () => toggle.toggle());
+            list.add_child(button);
+        };
+        row('Notifications', dnd
+            ? 'Do Not Disturb is on: alerts go to the notification list without popping up.'
+            : 'At each prayer and the last third of the night.',
+        this._state.notificationsEnabled !== false, enabled => {
+            this._state.notificationsEnabled = enabled;
+            this._lastNotificationCheck = Math.floor(Date.now() / 1000);
+            this._save();
+            this._render();
+            if (enabled) Main.notify('Prayer notifications enabled', 'Alerts at prayer start and the last third of the night.');
+        });
+        row('Iqama times', 'Beside each prayer’s time, when the mosque gives one.', this._state.showIqama !== false, enabled => {
+            this._state.showIqama = enabled;
+            this._save();
+            this._render();
+        });
+        row('Time left in top bar', 'Count down the current prayer instead of showing the next.', this._state.titleMode === 'timeLeft', enabled => {
+            this._state.titleMode = enabled ? 'timeLeft' : 'nextPrayer';
+            this._save();
+            this._render();
+        });
+        row('Icon only in top bar', 'Hide the text beside the moon.', this._state.iconOnlyMenuBar === true, enabled => {
+            this._state.iconOnlyMenuBar = enabled;
+            this._save();
+            this._render();
+        });
+        dialog.contentLayout.add_child(list);
+        dialog.setButtons([{label: 'Done', action: () => dialog.close(), default: true, key: Clutter.KEY_Escape}]);
+        dialog.open();
+    }
+
     async _get(url) {
         const cancel = new Gio.Cancellable();
         this._requests.add(cancel);
@@ -282,7 +369,7 @@ export default class MawaqitExtension extends Extension {
                 const item = new PopupMenu.PopupBaseMenuItem();
                 item.add_style_class_name('mawaqit-result');
                 item.add_child(this._icon('mark-location-symbolic'));
-                const details = new St.BoxLayout({vertical: true, x_expand: true});
+                const details = column({x_expand: true});
                 const name = new St.Label({text: mosque.name, style_class: 'mawaqit-result-name'});
                 name.clutter_text.line_wrap = true;
                 details.add_child(name);
@@ -379,7 +466,7 @@ export default class MawaqitExtension extends Extension {
         const available = this._locationAvailable();
         this._locationHint.label.text = available ? ''
             : 'Location Services is off. Turn it on in Settings → Privacy → Location, or enter a city.';
-        this._locationHint.actor.visible = !available;
+        this._syncSearch();
         if (this._locationCancel) return;
         this._locationButton.reactive = available;
         this._locationButton.opacity = available ? 255 : 100;
@@ -435,6 +522,7 @@ export default class MawaqitExtension extends Extension {
             this._status.label.text = '';
             this._results.removeAll();
             this._searchEntry.set_text('');
+            this._searchOpen = false;
             this._save();
             this._render();
         } catch (error) {
@@ -478,6 +566,7 @@ export default class MawaqitExtension extends Extension {
             this._results.removeAll();
             this._calculatedEntry.set_text('');
             this._searchEntry.set_text('');
+            this._searchOpen = false;
             this._save();
             this._render();
         } catch (error) {
@@ -498,12 +587,12 @@ export default class MawaqitExtension extends Extension {
 
     _render() {
         const active = this._hasLocation();
-        for (const item of [this._prayerSeparator, this._title, this._subtitle, this._source, this._upcomingSummary, this._todayHeading, this._rows, this._nightHeading, this._nightRows, this._notificationSwitch, this._refreshAction])
+        for (const item of [this._source, this._upcomingSummary, this._rows, this._nightHeading, this._nightRows])
             item.actor.visible = active;
-        const dnd = this._notificationSettings?.get_boolean('show-banners') === false;
-        this._notificationHint.label.text = dnd
-            ? 'Do Not Disturb is on, so prayer alerts won’t pop up. They still appear in the notification list.' : '';
-        this._notificationHint.actor.visible = active && dnd && this._state.notificationsEnabled !== false;
+        this._refreshButton.visible = active;
+        this._titleLabel.text = active ? this._state.name ?? this._state.slug ?? this._state.calculationQuery : 'Prayer times';
+        this._subtitleLabel.text = active ? '' : 'Find your mosque, or use calculated times.';
+        this._syncSearch();
         const calculated = this._isCalculated();
         this._source.actor.visible = active && calculated;
         this._status.actor.visible = Boolean(this._status.label.text);
@@ -515,9 +604,8 @@ export default class MawaqitExtension extends Extension {
             if (this._state.year !== new Date().getUTCFullYear()) throw new Error('Refresh required for the new year.');
             const view = schedule(this._data);
             this._rows.removeAll();
-            this._title.label.text = this._state.name ?? this._state.slug ?? this._state.calculationQuery;
             const cached = Date.now() - this._state.fetched > 3600000 ? ' · cached' : '';
-            this._subtitle.label.text = `${view.date} · ${view.timezone}${cached}`;
+            this._subtitleLabel.text = `${view.date} · ${view.timezone}${cached}`;
             this._source.label.text = calculated
                 ? `Calculated by AlAdhan · ${this._state.calculationMethod ?? 'Automatic local method'}\nMay differ from your local mosque or religious authority.` : '';
             const {current, night, now} = view;
@@ -545,7 +633,7 @@ export default class MawaqitExtension extends Extension {
                 item.add_child(this._icon(icons[index]));
                 if (prayer === current) {
                     item.add_style_class_name('mawaqit-current');
-                    const details = new St.BoxLayout({vertical: true, x_expand: true});
+                    const details = column({x_expand: true});
                     const headline = new St.BoxLayout({x_expand: true, style_class: 'mawaqit-current-headline'});
                     headline.add_child(new St.Label({text: prayer.name, x_expand: true}));
                     headline.add_child(new St.Label({text: prayer.time}));
@@ -610,6 +698,11 @@ export default class MawaqitExtension extends Extension {
         this._session.abort();
         this._locationCancel?.cancel();
         this._finishLocation();
+        if (this._settingsDialog) {
+            this._settingsDialog.popModal();
+            this._settingsDialog.destroy();
+        }
+        this._settingsDialog = null;
         this._button.destroy();
         this._button = null;
         this._state = null;

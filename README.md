@@ -40,7 +40,7 @@ Install the latest release:
 curl -fsSL https://raw.githubusercontent.com/akramboussanni/mawaqit-bar/main/install.sh | sh
 ```
 
-Log out and back in to load it. Supports GNOME Shell 45–50.
+Log out and back in to load it. Supports GNOME Shell 45–51.
 
 Run the tests locally:
 
